@@ -72,6 +72,12 @@ const (
 	// on a per-group level
 	DefaultOnDemandPriceMultiplier = 1.0
 
+	// DefaultInstanceAttachDelay stores the default delay in seconds to wait
+	// after a Spot instance is running before attaching it to its AutoScaling
+	// group. Zero (the default) preserves the previous behaviour of attaching
+	// the instance immediately.
+	DefaultInstanceAttachDelay = 0
+
 	// DefaultInstanceTerminationMethod is the default value for the instance termination
 	// method configuration option
 	DefaultInstanceTerminationMethod = AutoScalingTerminationMethod
@@ -114,6 +120,10 @@ const (
 	// PrioritizedInstanceTypesBiasTag is the name of the tag set on the AutoScaling Group that
 	// can override the global value of the PrioritizedInstanceTypesBias parameter
 	PrioritizedInstanceTypesBiasTag = "autospotting_prioritized_instance_types_bias"
+
+	// InstanceAttachDelayTag is the name of the tag set on the AutoScaling Group that
+	// can override the global value of the InstanceAttachDelay parameter
+	InstanceAttachDelayTag = "autospotting_instance_attach_delay"
 )
 
 // AutoScalingConfig stores some group-specific configurations that can override
@@ -159,6 +169,15 @@ type AutoScalingConfig struct {
 	// PrioritizedInstanceTypesBias can be used to tweak the ordering of the instance types when using the
 	//"capacity-optimized-prioritized" allocation strategy, biasing towards newer instance types.
 	PrioritizedInstanceTypesBias string
+
+	// InstanceAttachDelay is the number of seconds to wait after a newly
+	// launched Spot instance is running before attaching it to the
+	// AutoScaling group. Attaching an instance to the group also registers
+	// it with any load balancer or target group configured on the group, so
+	// delaying the attach gives on-instance deployment processes such as
+	// CodeDeploy (or slow user-data/application startup) time to finish
+	// before the instance has to pass load balancer health checks.
+	InstanceAttachDelay int64
 }
 
 func (a *autoScalingGroup) loadPercentageOnDemand(tagValue *string) (int64, bool) {
@@ -332,6 +351,41 @@ func (a *autoScalingGroup) loadGP2ConversionThreshold() bool {
 	return true
 }
 
+func (a *autoScalingGroup) loadInstanceAttachDelay() bool {
+	// setting the default value from the global configuration
+	a.config.InstanceAttachDelay = DefaultInstanceAttachDelay
+	if a.region != nil && a.region.conf != nil {
+		a.config.InstanceAttachDelay = a.region.conf.InstanceAttachDelay
+	}
+
+	if a.config.InstanceAttachDelay < 0 {
+		log.Printf("Ignoring out of range InstanceAttachDelay value %d, using the default of %d\n",
+			a.config.InstanceAttachDelay, DefaultInstanceAttachDelay)
+		a.config.InstanceAttachDelay = DefaultInstanceAttachDelay
+	}
+
+	tagValue := a.getTagValue(InstanceAttachDelayTag)
+	if tagValue == nil {
+		debug.Println("Couldn't find tag", InstanceAttachDelayTag, "on the group", a.name, "using the default configuration")
+		return false
+	}
+
+	delay, err := strconv.ParseInt(*tagValue, 10, 64)
+	if err != nil {
+		log.Printf("Error parsing %v as integer: %s\n", *tagValue, err.Error())
+		return false
+	}
+
+	if delay < 0 {
+		log.Printf("Ignoring out of range value %d from tag %s\n", delay, InstanceAttachDelayTag)
+		return false
+	}
+
+	log.Printf("Loaded InstanceAttachDelay value %v from tag %v\n", *tagValue, InstanceAttachDelayTag)
+	a.config.InstanceAttachDelay = delay
+	return true
+}
+
 func (a *autoScalingGroup) loadBiddingPolicy(tagValue *string) (string, bool) {
 	biddingPolicy := *tagValue
 	if biddingPolicy != "aggressive" {
@@ -487,6 +541,11 @@ func (a *autoScalingGroup) loadConfigFromTags() bool {
 
 	if a.loadPrioritizedInstanceTypesBiasTag() {
 		log.Println("Found and applied configuration for Prioritized Instance Types Bias")
+		ret = true
+	}
+
+	if a.loadInstanceAttachDelay() {
+		log.Println("Found and applied configuration for Instance Attach Delay")
 		ret = true
 	}
 

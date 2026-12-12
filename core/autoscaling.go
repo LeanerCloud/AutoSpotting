@@ -403,6 +403,25 @@ func (a *autoScalingGroup) setAutoScalingMaxSize(maxSize int64) error {
 	return nil
 }
 
+// instanceAttachDelayDuration returns how long to wait before attaching a
+// newly launched Spot instance to the group. The configured delay (in
+// seconds) is scaled by SleepMultiplier, which is 1 in production and 0 in
+// tests so that no real sleeping happens there. Non-positive delays mean
+// "attach immediately" and preserve the previous behaviour.
+func (a *autoScalingGroup) instanceAttachDelayDuration() time.Duration {
+	delay := a.config.InstanceAttachDelay
+	if delay <= 0 {
+		return 0
+	}
+
+	multiplier := time.Duration(1)
+	if a.region != nil && a.region.conf != nil {
+		multiplier = a.region.conf.SleepMultiplier
+	}
+
+	return time.Duration(delay) * time.Second * multiplier
+}
+
 func (a *autoScalingGroup) attachSpotInstance(spotInstanceID string, wait bool) error {
 	if wait {
 		log.Printf("Waiting for instance %s to start", spotInstanceID)
@@ -417,6 +436,18 @@ func (a *autoScalingGroup) attachSpotInstance(spotInstanceID string, wait bool) 
 		}
 
 	}
+	// Attaching the instance to the group also registers it with any load
+	// balancer or target group configured on the group, from where it must
+	// pass health checks. When an instance attach delay is configured, wait
+	// here (before the attach) so that on-instance deployment processes
+	// such as CodeDeploy have finished before the instance is exposed to
+	// those health checks.
+	if delay := a.instanceAttachDelayDuration(); delay > 0 {
+		log.Printf("Waiting %v before attaching instance %s to ASG %v (instance_attach_delay=%d seconds)",
+			delay, spotInstanceID, a.name, a.config.InstanceAttachDelay)
+		time.Sleep(delay)
+	}
+
 	log.Printf("Attaching instance %s to ASG %v", spotInstanceID, a.name)
 	resp, err := a.region.services.autoScaling.AttachInstances(
 		&autoscaling.AttachInstancesInput{
@@ -441,7 +472,10 @@ func (a *autoScalingGroup) attachSpotInstance(spotInstanceID string, wait bool) 
 	}
 
 	if hasLH, hook := a.hasCodeDeployLifecycleHook(); hasLH {
-		a.triggerCodeDeployDeployment(hook, spotInstanceID)
+		if err := a.triggerCodeDeployDeployment(hook, spotInstanceID); err != nil {
+			log.Printf("Failed to trigger CodeDeploy deployment for instance %s in ASG %s: %v",
+				spotInstanceID, a.name, err)
+		}
 	}
 
 	return nil

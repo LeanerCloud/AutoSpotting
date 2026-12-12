@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
@@ -689,6 +690,68 @@ func TestAttachSpotInstance(t *testing.T) {
 			// 	err := a.attachSpotInstance(tt.instanceID, false)
 			// 	CheckErrors(t, err, tt.expected)
 		})
+	}
+}
+
+func Test_instanceAttachDelayDuration(t *testing.T) {
+	tests := []struct {
+		name       string
+		delay      int64
+		multiplier time.Duration
+		want       time.Duration
+	}{
+		{name: "zero delay attaches immediately", delay: 0, multiplier: 1, want: 0},
+		{name: "negative delay attaches immediately", delay: -30, multiplier: 1, want: 0},
+		{name: "delay scaled by multiplier 1", delay: 300, multiplier: 1, want: 300 * time.Second},
+		{name: "delay scaled by multiplier 0 in tests", delay: 300, multiplier: 0, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &autoScalingGroup{
+				config: AutoScalingConfig{InstanceAttachDelay: tt.delay},
+				region: &region{conf: &Config{SleepMultiplier: tt.multiplier}},
+			}
+			if got := a.instanceAttachDelayDuration(); got != tt.want {
+				t.Errorf("instanceAttachDelayDuration() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAttachSpotInstanceWithInstanceAttachDelay(t *testing.T) {
+	// SleepMultiplier is 0 here (as in other tests) so the configured
+	// 300 second delay does not actually sleep, but the attach path must
+	// still succeed with a delay configured.
+	a := &autoScalingGroup{
+		name: "testASG",
+		region: &region{
+			name: "regionTest",
+			conf: &Config{SleepMultiplier: 0},
+			services: connections{
+				autoScaling: mockASG{
+					aio: &autoscaling.AttachInstancesOutput{},
+					dasio: &autoscaling.DescribeAutoScalingInstancesOutput{
+						AutoScalingInstances: []*autoscaling.InstanceDetails{
+							{LifecycleState: aws.String("InService")},
+						},
+					},
+					dlho: &autoscaling.DescribeLifecycleHooksOutput{
+						LifecycleHooks: []*autoscaling.LifecycleHook{},
+					},
+				},
+				ec2: mockEC2{},
+			},
+		},
+		config: AutoScalingConfig{InstanceAttachDelay: 300},
+		Group:  &autoscaling.Group{AutoScalingGroupName: aws.String("testASG")},
+	}
+
+	start := time.Now()
+	if err := a.attachSpotInstance("i-123", true); err != nil {
+		t.Errorf("attachSpotInstance() error = %v, want nil", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("attachSpotInstance() took %v, want no real sleeping with multiplier 0", elapsed)
 	}
 }
 

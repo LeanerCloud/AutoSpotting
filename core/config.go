@@ -275,6 +275,17 @@ func ParseConfig(conf *Config) {
 			"replacement actions when executed in cron mode\n"+
 			"\tExample: ./AutoSpotting --billing_only true\n")
 
+	flagSet.Int64Var(&conf.InstanceAttachDelay, "instance_attach_delay", DefaultInstanceAttachDelay,
+		"\n\tNumber of seconds to wait after a newly launched Spot instance is running before attaching it\n"+
+			"\tto its AutoScaling group. Attaching the instance also registers it with any load balancer\n"+
+			"\tor target group configured on the group, so this can be used to give on-instance deployment\n"+
+			"\tprocesses such as CodeDeploy, or slow user-data/application startup, time to finish before\n"+
+			"\tthe instance has to pass load balancer health checks. The default of 0 attaches the instance\n"+
+			"\timmediately. This is a global value that can be overridden on a per-group basis using the\n"+
+			"\ttag "+InstanceAttachDelayTag+". Keep the value well below the Lambda function timeout (900 seconds\n"+
+			"\tby default), especially when combined with other waits.\n"+
+			"\tExample: ./AutoSpotting --instance_attach_delay 300\n")
+
 	flagSet.StringVar(&conf.PrioritizedInstanceTypesBias, "prioritized_instance_types_bias", "lower_cost",
 		"\n\tControls the ordering of instance types when using the capacity-optimized-prioritized\n"+
 			"\tSpot allocation strategy. By default, using the 'lower_cost' bias it sorts instances by Spot price\n"+

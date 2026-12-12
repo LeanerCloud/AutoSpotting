@@ -117,6 +117,22 @@ Parameters:
       don't have a grace period configured. Only change this if you really
       know what you're doing!"
     Type: "String"
+  InstanceAttachDelay:
+    Default: 0
+    MinValue: 0
+    Description: >
+      "Number of seconds to wait after a newly launched Spot instance is
+      running before attaching it to its AutoScaling group. Attaching the
+      instance also registers it with any load balancer or target group
+      configured on the group, so this can be used to give on-instance
+      deployment processes such as CodeDeploy, or slow user-data/application
+      startup, time to finish before the instance has to pass load balancer
+      health checks. The default of 0 attaches the instance immediately.
+      This is a global value that can be overridden on a per-group basis
+      using the 'autospotting_instance_attach_delay' tag set on the
+      AutoScaling group. Keep the value well below the Lambda function
+      timeout (900 seconds), especially when combined with other waits."
+    Type: Number
   InstanceTerminationMethod:
     Default: "autoscaling"
     Description: >
@@ -415,6 +431,8 @@ Resources:
             Ref: "GP2ConversionThreshold"
           INSTANCE_TERMINATION_METHOD:
             Ref: "InstanceTerminationMethod"
+          INSTANCE_ATTACH_DELAY:
+            Ref: "InstanceAttachDelay"
           MIN_ON_DEMAND_NUMBER:
             Ref: "MinOnDemandNumber"
           MIN_ON_DEMAND_PERCENTAGE:

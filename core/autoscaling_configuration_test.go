@@ -1392,3 +1392,91 @@ func Test_autoScalingGroup_loadGP2ConversionThreshold(t *testing.T) {
 		})
 	}
 }
+
+func Test_autoScalingGroup_loadInstanceAttachDelay(t *testing.T) {
+	tests := []struct {
+		name       string
+		asgTags    []*autoscaling.TagDescription
+		global     int64
+		want       bool
+		wantConfig AutoScalingConfig
+	}{
+		{
+			name:       "No tag set on the group, use region config",
+			asgTags:    []*autoscaling.TagDescription{},
+			global:     120,
+			want:       false,
+			wantConfig: AutoScalingConfig{InstanceAttachDelay: 120},
+		},
+		{
+			name:       "No tag set on the group, use default config",
+			asgTags:    []*autoscaling.TagDescription{},
+			global:     0,
+			want:       false,
+			wantConfig: AutoScalingConfig{InstanceAttachDelay: DefaultInstanceAttachDelay},
+		},
+		{
+			name: "Tag set on the group overrides region config",
+			asgTags: []*autoscaling.TagDescription{
+				{Key: aws.String(InstanceAttachDelayTag), Value: aws.String("300")},
+			},
+			global:     120,
+			want:       true,
+			wantConfig: AutoScalingConfig{InstanceAttachDelay: 300},
+		},
+		{
+			name: "Zero tag on the group overrides region config",
+			asgTags: []*autoscaling.TagDescription{
+				{Key: aws.String(InstanceAttachDelayTag), Value: aws.String("0")},
+			},
+			global:     120,
+			want:       true,
+			wantConfig: AutoScalingConfig{InstanceAttachDelay: 0},
+		},
+		{
+			name: "Invalid tag on the group, use region config",
+			asgTags: []*autoscaling.TagDescription{
+				{Key: aws.String(InstanceAttachDelayTag), Value: aws.String("not-a-number")},
+			},
+			global:     120,
+			want:       false,
+			wantConfig: AutoScalingConfig{InstanceAttachDelay: 120},
+		},
+		{
+			name: "Negative tag on the group, use region config",
+			asgTags: []*autoscaling.TagDescription{
+				{Key: aws.String(InstanceAttachDelayTag), Value: aws.String("-30")},
+			},
+			global:     120,
+			want:       false,
+			wantConfig: AutoScalingConfig{InstanceAttachDelay: 120},
+		},
+		{
+			name:       "Negative region config, use default config",
+			asgTags:    []*autoscaling.TagDescription{},
+			global:     -30,
+			want:       false,
+			wantConfig: AutoScalingConfig{InstanceAttachDelay: DefaultInstanceAttachDelay},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &autoScalingGroup{
+				name: "testASG",
+				region: &region{
+					conf: &Config{
+						AutoScalingConfig: AutoScalingConfig{InstanceAttachDelay: tt.global},
+					},
+				},
+				Group: &autoscaling.Group{Tags: tt.asgTags},
+			}
+			if got := a.loadInstanceAttachDelay(); got != tt.want {
+				t.Errorf("autoScalingGroup.loadInstanceAttachDelay() = %v, want %v", got, tt.want)
+			}
+			if !reflect.DeepEqual(a.config, tt.wantConfig) {
+				t.Errorf("loadInstanceAttachDelay() created incorrect ASG configuration: %v expected %v",
+					spew.Sdump(a.config), spew.Sdump(tt.wantConfig))
+			}
+		})
+	}
+}
