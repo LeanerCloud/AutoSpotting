@@ -217,11 +217,12 @@ Parameters:
       AutoScaling group."
     Type: "Number"
   Regions:
-    Default: "ap-northeast-1,ap-northeast-2,ap-south-1,ap-southeast-1,ap-southeast-2,ca-central-1,eu-central-1,eu-north-1,eu-west-1,eu-west-2,eu-west-3,sa-east-1,us-east-1,us-east-2,us-west-1,us-west-2"
+    Default: "ap-northeast-1,ap-northeast-2,ap-south-1,ap-southeast-1,ap-southeast-2,ca-central-1,eu-central-1,eu-north-1,eu-west-1,eu-west-2,eu-west-3,sa-east-1,us-east-1,us-east-2,us-west-1,us-west-2,us-gov-west-1,us-gov-east-1"
     Description: >
       "Comma-separated list of regions where AutoSpotting should run and also
       where it install the regional resources StackSet. It defaults to all
-      supported commercially available AWS regions as of Oct 2020. Because of
+      supported commercially available AWS regions as of Oct 2020, including
+      GovCloud regions. Because of
       a Lambda limitation, the main AutoSpotting Lambda function can currently
       only be installed in "us-east-1" unless you host it yourself in an S3
       bucket stored on another region, but it can process AutoScaling groups
