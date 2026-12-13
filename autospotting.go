@@ -37,18 +37,23 @@ func main() {
 		}
 		Handler(context.TODO(), parseEvent)
 	} else {
-		eventHandler(nil)
+		if err := eventHandler(nil); err != nil {
+			log.Fatal(err)
+		}
 	}
 }
 
-func eventHandler(event *json.RawMessage) {
+func eventHandler(event *json.RawMessage) error {
 
 	log.Println("Starting autospotting agent, build ", Version, "charging", SavingsCut, "percent of savings via AWS Marketplace")
 
 	log.Printf("Configuration flags: %#v", conf)
 
-	as.EventHandler(event)
+	if err := as.EventHandler(event); err != nil {
+		return err
+	}
 	log.Println("Execution completed, nothing left to do")
+	return nil
 }
 
 // this is the equivalent of a main for when running from Lambda, but on Lambda
@@ -71,6 +76,12 @@ func init() {
 }
 
 // Handler implements the AWS Lambda handler interface
-func Handler(ctx context.Context, rawEvent json.RawMessage) {
-	eventHandler(&rawEvent)
+func Handler(ctx context.Context, rawEvent json.RawMessage) error {
+	// Record the invocation deadline so long waits (such as
+	// instance_attach_delay) can be deferred and retried instead of
+	// running past the Lambda timeout and leaving ASG state half-changed.
+	if deadline, ok := ctx.Deadline(); ok {
+		conf.SetInvocationDeadline(deadline)
+	}
+	return eventHandler(&rawEvent)
 }

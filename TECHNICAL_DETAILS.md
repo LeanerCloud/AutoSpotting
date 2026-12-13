@@ -291,6 +291,11 @@ especially important when using more volatile spot instances.
   - in order to attach spot instances only after they are fully configured.
   - otherwise they may be attached prematurely before being ready.
   - they may also be terminated after failing load balancer health checks.
+  - alternatively, the `instance_attach_delay` option (or the per-group
+    `autospotting_instance_attach_delay` tag) makes AutoSpotting wait before
+    attaching a new Spot instance to the group at all, which also delays its
+    registration with any load balancer configured on the group. See
+    [CODEDEPLOY.md](CODEDEPLOY.md) for an example use case.
 
 - **Check your instance storage and block device mapping configuration**
   - this may become an issue if you use instances which have ephemeral instance

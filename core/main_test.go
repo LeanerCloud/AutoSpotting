@@ -4,6 +4,7 @@
 package autospotting
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -130,6 +131,28 @@ func Test_spotEnabledIsAddedByDefault(t *testing.T) {
 				t.Errorf("addDefaultFilter() = %v, want %v", tt.config.FilterByTags, tt.want)
 			}
 		})
+	}
+}
+
+func TestEventHandlerPropagatesErrors(t *testing.T) {
+	a := &AutoSpotting{config: &Config{}, mainEC2Conn: mockEC2{
+		dro: &ec2.DescribeRegionsOutput{
+			Regions: []*ec2.Region{{RegionName: aws.String("us-east-1")}},
+		},
+	}}
+
+	// A CloudTrail event whose detail is not a valid CloudTrail event makes
+	// handleLifecycleHookEvent fail; the error must reach the caller so the
+	// Lambda/SQS integration does not treat the message as processed.
+	event := json.RawMessage(`{
+		"detail-type": "AWS API Call via CloudTrail",
+		"region": "us-east-1",
+		"detail": {"eventName": "SomethingElse"}
+	}`)
+
+	err := a.EventHandler(&event)
+	if err == nil {
+		t.Fatal("EventHandler() = nil, want an error for an unhandled CloudTrail event")
 	}
 }
 

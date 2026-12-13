@@ -255,7 +255,9 @@ func (a *AutoSpotting) processEventInstance(eventType string, region string, ins
 		if len(a.config.sqsReceiptHandle) != 0 {
 			log.SetPrefix(fmt.Sprintf("SQS:%s ", *instanceID))
 		}
-		a.handleNewInstanceLaunch(region, *instanceID, *instanceState)
+		if err := a.handleNewInstanceLaunch(region, *instanceID, *instanceState); err != nil {
+			return err
+		}
 	} else if eventType == SpotInstanceInterruptionWarningCode || eventType == InstanceRebalanceRecommendationCode {
 		if eventType == InstanceRebalanceRecommendationCode && a.config.DisableInstanceRebalanceRecommendation {
 			log.Println("Handling of instance rebalance recommendation events is disabled, exiting...")
@@ -303,10 +305,14 @@ func (a *AutoSpotting) processEvent(event *json.RawMessage) error {
 		instanceID != nil {
 		// Handle Instance Events
 		log.SetPrefix(fmt.Sprintf("%s:%s ", eventType, *instanceID))
-		a.processEventInstance(eventType, cloudwatchEvent.Region, instanceID, instanceState)
+		if err := a.processEventInstance(eventType, cloudwatchEvent.Region, instanceID, instanceState); err != nil {
+			return err
+		}
 	} else if eventType == AWSAPICallCloudTrailCode {
 		// CloudTrail
-		a.handleLifecycleHookEvent(*cloudwatchEvent)
+		if err := a.handleLifecycleHookEvent(*cloudwatchEvent); err != nil {
+			return err
+		}
 	} else if eventType == ScheduledEventCode {
 		// Cron Scheduling
 		a.ProcessCronEvent()
@@ -317,17 +323,18 @@ func (a *AutoSpotting) processEvent(event *json.RawMessage) error {
 
 // EventHandler implements the event handling logic and is the main entrypoint of
 // AutoSpotting
-func (a *AutoSpotting) EventHandler(event *json.RawMessage) {
+func (a *AutoSpotting) EventHandler(event *json.RawMessage) error {
 
 	if event == nil {
 		log.Println("Missing event data, running as if triggered from a cron event...")
 		// Event is Autospotting Cron Scheduling
 		a.ProcessCronEvent()
-		return
+		return nil
 	}
 
-	a.processEvent(event)
+	err := a.processEvent(event)
 	log.SetPrefix("")
+	return err
 }
 
 func isValidLifecycleHookEvent(ctEvent CloudTrailEvent) bool {
@@ -476,7 +483,16 @@ func (a *AutoSpotting) handleNewOnDemandInstanceLaunch(r *region, i *instance) e
 	if len(a.config.sqsReceiptHandle) == 0 {
 		return i.region.sqsSendMessageOnInstanceLaunch(&i.asg.name, i.InstanceId, i.State.Name, "on-demand-instance-launch")
 	}
-	defer i.region.sqsDeleteMessage(i.InstanceId, OnDemand)
+	// As in handleNewSpotInstanceLaunch, keep the SQS message for
+	// redelivery when the replacement is deferred for insufficient
+	// invocation budget, so it is retried with a fresh budget (reusing the
+	// still-unattached spot instance) instead of being lost.
+	deleteMessage := true
+	defer func() {
+		if deleteMessage {
+			i.region.sqsDeleteMessage(i.InstanceId, OnDemand)
+		}
+	}()
 
 	log.Printf("%s instance %s belongs to an enabled ASG and should be "+
 		"replaced with spot", i.region.name, *i.InstanceId)
@@ -520,6 +536,9 @@ func (a *AutoSpotting) handleNewOnDemandInstanceLaunch(r *region, i *instance) e
 	}
 	spotInstance = r.instances.get(*spotInstanceID)
 	if _, err := spotInstance.swapWithGroupMember(i.asg); err != nil {
+		if errors.Is(err, errInsufficientInvocationBudget) {
+			deleteMessage = false
+		}
 		log.Printf("%s, couldn't perform spot replacement of %s ",
 			i.region.name, *i.InstanceId)
 		return err
@@ -546,13 +565,31 @@ func (a *AutoSpotting) handleNewSpotInstanceLaunch(r *region, i *instance) error
 		return fmt.Errorf("region %s is missing asg data", i.region.name)
 	}
 
-	defer i.region.sqsDeleteMessage(i.InstanceId, Spot)
+	// findEnabledASGByName returns a copy whose config was never populated,
+	// so load the attach delay (global value plus per-group tag) on this
+	// receiver before swapping, otherwise instance_attach_delay would be
+	// silently ignored on the SQS spot-launch path.
+	asg.loadInstanceAttachDelay()
+
+	// Only delete the SQS message once the replacement is done or has
+	// failed for a non-retryable reason. On insufficient invocation budget
+	// the spot instance is left unattached and the message must be
+	// redelivered so the replacement is retried with a fresh budget.
+	deleteMessage := true
+	defer func() {
+		if deleteMessage {
+			i.region.sqsDeleteMessage(i.InstanceId, Spot)
+		}
+	}()
 
 	log.Printf("%s Found instance %s is not yet attached to its ASG, "+
 		"attempting to swap it against a running on-demand instance",
 		i.region.name, *i.InstanceId)
 
 	if _, err := i.swapWithGroupMember(asg); err != nil {
+		if errors.Is(err, errInsufficientInvocationBudget) {
+			deleteMessage = false
+		}
 		log.Printf("%s, couldn't perform spot replacement of %s ",
 			i.region.name, *i.InstanceId)
 		return err

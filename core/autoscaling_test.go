@@ -5,8 +5,10 @@ package autospotting
 
 import (
 	"errors"
+	"os"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
@@ -689,6 +691,174 @@ func TestAttachSpotInstance(t *testing.T) {
 			// 	err := a.attachSpotInstance(tt.instanceID, false)
 			// 	CheckErrors(t, err, tt.expected)
 		})
+	}
+}
+
+func Test_instanceAttachDelayDuration(t *testing.T) {
+	tests := []struct {
+		name       string
+		delay      int64
+		multiplier time.Duration
+		want       time.Duration
+	}{
+		{name: "zero delay attaches immediately", delay: 0, multiplier: 1, want: 0},
+		{name: "negative delay attaches immediately", delay: -30, multiplier: 1, want: 0},
+		{name: "delay scaled by multiplier 1", delay: 300, multiplier: 1, want: 300 * time.Second},
+		{name: "delay scaled by multiplier 0 in tests", delay: 300, multiplier: 0, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &autoScalingGroup{
+				config: AutoScalingConfig{InstanceAttachDelay: tt.delay},
+				region: &region{conf: &Config{SleepMultiplier: tt.multiplier}},
+			}
+			if got := a.instanceAttachDelayDuration(); got != tt.want {
+				t.Errorf("instanceAttachDelayDuration() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAttachSpotInstanceWithInstanceAttachDelay(t *testing.T) {
+	// SleepMultiplier is 0 here (as in other tests) so the configured
+	// 300 second delay does not actually sleep, but the attach path must
+	// still succeed with a delay configured.
+	a := &autoScalingGroup{
+		name: "testASG",
+		region: &region{
+			name: "regionTest",
+			conf: &Config{SleepMultiplier: 0},
+			services: connections{
+				autoScaling: mockASG{
+					aio: &autoscaling.AttachInstancesOutput{},
+					dasio: &autoscaling.DescribeAutoScalingInstancesOutput{
+						AutoScalingInstances: []*autoscaling.InstanceDetails{
+							{LifecycleState: aws.String("InService")},
+						},
+					},
+					dlho: &autoscaling.DescribeLifecycleHooksOutput{
+						LifecycleHooks: []*autoscaling.LifecycleHook{},
+					},
+				},
+				ec2: mockEC2{},
+			},
+		},
+		config: AutoScalingConfig{InstanceAttachDelay: 300},
+		Group:  &autoscaling.Group{AutoScalingGroupName: aws.String("testASG")},
+	}
+
+	start := time.Now()
+	if err := a.attachSpotInstance("i-123", true); err != nil {
+		t.Errorf("attachSpotInstance() error = %v, want nil", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("attachSpotInstance() took %v, want no real sleeping with multiplier 0", elapsed)
+	}
+}
+
+func Test_checkInstanceAttachDelayBudget(t *testing.T) {
+	tests := []struct {
+		name       string
+		delay      int64
+		multiplier time.Duration
+		deadline   time.Time // zero means unknown deadline
+		lambdaEnv  bool
+		wantErr    bool
+	}{
+		{name: "zero delay always fits, even with a past deadline", delay: 0, multiplier: 1, deadline: time.Now().Add(-time.Minute)},
+		{name: "delay scaled to zero by multiplier always fits", delay: 300, multiplier: 0, deadline: time.Now().Add(-time.Minute)},
+		{name: "delay plus reserve fits into the remaining budget", delay: 300, multiplier: 1, deadline: time.Now().Add(10 * time.Minute)},
+		{name: "delay plus reserve exceeds the remaining budget", delay: 300, multiplier: 1, deadline: time.Now().Add(400 * time.Second), wantErr: true},
+		{name: "deadline already past", delay: 300, multiplier: 1, deadline: time.Now().Add(-time.Minute), wantErr: true},
+		{name: "unknown deadline outside Lambda is not checked", delay: 300, multiplier: 1},
+		{name: "unknown deadline inside Lambda is deferred", delay: 300, multiplier: 1, lambdaEnv: true, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			previous, wasSet := os.LookupEnv("AWS_LAMBDA_FUNCTION_NAME")
+			if tt.lambdaEnv {
+				os.Setenv("AWS_LAMBDA_FUNCTION_NAME", "test")
+			} else {
+				os.Unsetenv("AWS_LAMBDA_FUNCTION_NAME")
+			}
+			defer func() {
+				if wasSet {
+					os.Setenv("AWS_LAMBDA_FUNCTION_NAME", previous)
+				} else {
+					os.Unsetenv("AWS_LAMBDA_FUNCTION_NAME")
+				}
+			}()
+
+			a := &autoScalingGroup{
+				name:   "testASG",
+				config: AutoScalingConfig{InstanceAttachDelay: tt.delay},
+				region: &region{conf: &Config{SleepMultiplier: tt.multiplier}},
+			}
+			a.region.conf.SetInvocationDeadline(tt.deadline)
+
+			err := a.checkInstanceAttachDelayBudget()
+			if tt.wantErr && !errors.Is(err, errInsufficientInvocationBudget) {
+				t.Errorf("checkInstanceAttachDelayBudget() = %v, want errInsufficientInvocationBudget", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Errorf("checkInstanceAttachDelayBudget() = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func Test_waitForInstanceAttachDelayInsufficientBudget(t *testing.T) {
+	// The configured 300s delay cannot fit into the remaining minute, so
+	// the wait must abort immediately (no real sleeping) with the
+	// resumable budget error, before attachSpotInstance attaches anything.
+	a := &autoScalingGroup{
+		name:   "testASG",
+		config: AutoScalingConfig{InstanceAttachDelay: 300},
+		region: &region{conf: &Config{SleepMultiplier: 1}},
+	}
+	a.region.conf.SetInvocationDeadline(time.Now().Add(time.Minute))
+
+	start := time.Now()
+	err := a.waitForInstanceAttachDelay("i-123")
+	if !errors.Is(err, errInsufficientInvocationBudget) {
+		t.Errorf("waitForInstanceAttachDelay() = %v, want errInsufficientInvocationBudget", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("waitForInstanceAttachDelay() took %v, want no real sleeping when the budget is insufficient", elapsed)
+	}
+}
+
+func TestAttachSpotInstanceWithInsufficientInvocationBudget(t *testing.T) {
+	// With only a minute left in the invocation, a 300s attach delay must
+	// abort the attach with the resumable budget error instead of sleeping
+	// past the Lambda timeout.
+	a := &autoScalingGroup{
+		name: "testASG",
+		region: &region{
+			name: "regionTest",
+			conf: &Config{SleepMultiplier: 1},
+			services: connections{
+				autoScaling: mockASG{
+					aio: &autoscaling.AttachInstancesOutput{},
+					dlho: &autoscaling.DescribeLifecycleHooksOutput{
+						LifecycleHooks: []*autoscaling.LifecycleHook{},
+					},
+				},
+				ec2: mockEC2{},
+			},
+		},
+		config: AutoScalingConfig{InstanceAttachDelay: 300},
+		Group:  &autoscaling.Group{AutoScalingGroupName: aws.String("testASG")},
+	}
+	a.region.conf.SetInvocationDeadline(time.Now().Add(time.Minute))
+
+	start := time.Now()
+	err := a.attachSpotInstance("i-123", true)
+	if !errors.Is(err, errInsufficientInvocationBudget) {
+		t.Errorf("attachSpotInstance() = %v, want errInsufficientInvocationBudget", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("attachSpotInstance() took %v, want no real sleeping when the budget is insufficient", elapsed)
 	}
 }
 

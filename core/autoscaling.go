@@ -403,6 +403,99 @@ func (a *autoScalingGroup) setAutoScalingMaxSize(maxSize int64) error {
 	return nil
 }
 
+// instanceAttachDelayReserve is the invocation time that must remain after
+// the instance attach delay for the rest of a spot replacement: suspending
+// ASG processes (30 seconds), attaching the instance and waiting for it to
+// become InService, terminating the on-demand instance being replaced, and
+// restoring any temporarily raised MaxSize. It is scaled by SleepMultiplier
+// at the point of use, so it is never actually waited out in tests.
+const instanceAttachDelayReserve = 3 * time.Minute
+
+// errInsufficientInvocationBudget is returned when the configured attach
+// delay would not leave enough time in the current (Lambda) invocation for
+// the remaining replacement work. It is a resumable abort: the delay is
+// checked before any AutoScaling group state is changed (see
+// swapWithGroupMember), the unattached spot instance is left running, and
+// callers must not delete the SQS message that triggered the replacement, so
+// that it is redelivered and retried with a fresh invocation budget.
+var errInsufficientInvocationBudget = errors.New("insufficient invocation time remaining for instance attach delay")
+
+func (a *autoScalingGroup) sleepMultiplier() time.Duration {
+	if a.region != nil && a.region.conf != nil {
+		return a.region.conf.SleepMultiplier
+	}
+	return time.Duration(1)
+}
+
+// instanceAttachDelayDuration returns how long to wait before attaching a
+// newly launched Spot instance to the group. The configured delay (in
+// seconds) is scaled by SleepMultiplier, which is 1 in production and 0 in
+// tests so that no real sleeping happens there. Non-positive delays mean
+// "attach immediately" and preserve the previous behaviour.
+func (a *autoScalingGroup) instanceAttachDelayDuration() time.Duration {
+	delay := a.config.InstanceAttachDelay
+	if delay <= 0 {
+		return 0
+	}
+
+	return time.Duration(delay) * time.Second * a.sleepMultiplier()
+}
+
+// checkInstanceAttachDelayBudget verifies that a configured attach delay,
+// plus instanceAttachDelayReserve for the work that follows it, fits into
+// the time remaining in this invocation. A zero delay always fits. When no
+// invocation deadline is known the delay can only be proven safe outside
+// Lambda (where there is no hard invocation timeout to protect); inside
+// Lambda an unknown deadline is treated as insufficient budget rather than
+// risking the invocation being killed halfway through a replacement, after
+// the ASG MaxSize may already have been raised.
+func (a *autoScalingGroup) checkInstanceAttachDelayBudget() error {
+	delay := a.instanceAttachDelayDuration()
+	if delay <= 0 {
+		return nil
+	}
+
+	var conf *Config
+	if a.region != nil {
+		conf = a.region.conf
+	}
+	remaining, known := conf.invocationDeadlineRemaining()
+	if !known {
+		if RunningFromLambda() {
+			log.Printf("Instance attach delay of %v configured for ASG %s but the Lambda invocation deadline is unknown, deferring the replacement to a later invocation",
+				delay, a.name)
+			return fmt.Errorf("%w: invocation deadline unknown", errInsufficientInvocationBudget)
+		}
+		return nil
+	}
+
+	reserve := instanceAttachDelayReserve * a.sleepMultiplier()
+	if remaining < delay+reserve {
+		log.Printf("Instance attach delay of %v for ASG %s does not fit into the remaining invocation time of %v (keeping %v for the remaining attach/terminate work), deferring the replacement to a later invocation",
+			delay, a.name, remaining, reserve)
+		return fmt.Errorf("%w: delay %v + reserve %v exceeds remaining %v",
+			errInsufficientInvocationBudget, delay, reserve, remaining)
+	}
+	return nil
+}
+
+// waitForInstanceAttachDelay waits out the configured attach delay, if any,
+// after verifying - immediately before sleeping - that the remaining
+// invocation budget covers both the delay and the work that follows it.
+func (a *autoScalingGroup) waitForInstanceAttachDelay(spotInstanceID string) error {
+	delay := a.instanceAttachDelayDuration()
+	if delay <= 0 {
+		return nil
+	}
+	if err := a.checkInstanceAttachDelayBudget(); err != nil {
+		return err
+	}
+	log.Printf("Waiting %v before attaching instance %s to ASG %v (instance_attach_delay=%d seconds)",
+		delay, spotInstanceID, a.name, a.config.InstanceAttachDelay)
+	time.Sleep(delay)
+	return nil
+}
+
 func (a *autoScalingGroup) attachSpotInstance(spotInstanceID string, wait bool) error {
 	if wait {
 		log.Printf("Waiting for instance %s to start", spotInstanceID)
@@ -417,6 +510,19 @@ func (a *autoScalingGroup) attachSpotInstance(spotInstanceID string, wait bool) 
 		}
 
 	}
+	// Attaching the instance to the group also registers it with any load
+	// balancer or target group configured on the group, from where it must
+	// pass health checks. When an instance attach delay is configured, wait
+	// here (before the attach) so that on-instance deployment processes
+	// such as CodeDeploy have finished before the instance is exposed to
+	// those health checks. The wait is deadline-aware: swapWithGroupMember
+	// checks the invocation budget before changing any ASG state, and the
+	// wait re-checks it immediately before sleeping (the waiter above may
+	// have consumed some of the budget in the meantime).
+	if err := a.waitForInstanceAttachDelay(spotInstanceID); err != nil {
+		return err
+	}
+
 	log.Printf("Attaching instance %s to ASG %v", spotInstanceID, a.name)
 	resp, err := a.region.services.autoScaling.AttachInstances(
 		&autoscaling.AttachInstancesInput{
@@ -441,7 +547,10 @@ func (a *autoScalingGroup) attachSpotInstance(spotInstanceID string, wait bool) 
 	}
 
 	if hasLH, hook := a.hasCodeDeployLifecycleHook(); hasLH {
-		a.triggerCodeDeployDeployment(hook, spotInstanceID)
+		if err := a.triggerCodeDeployDeployment(hook, spotInstanceID); err != nil {
+			log.Printf("Failed to trigger CodeDeploy deployment for instance %s in ASG %s: %v",
+				spotInstanceID, a.name, err)
+		}
 	}
 
 	return nil
