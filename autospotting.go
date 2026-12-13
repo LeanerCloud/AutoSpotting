@@ -25,11 +25,15 @@ var SavingsCut = "0"
 
 var eventFile string
 
+// lambdaStart is a package-level variable so that tests can substitute a
+// fake for lambda.Start, which would otherwise block serving requests.
+var lambdaStart = lambda.Start
+
 func main() {
 	eventFile = conf.EventFile
 
 	if autospotting.RunningFromLambda() {
-		lambda.Start(Handler)
+		lambdaStart(Handler)
 	} else if eventFile != "" {
 		parseEvent, err := ioutil.ReadFile(eventFile)
 		if err != nil {

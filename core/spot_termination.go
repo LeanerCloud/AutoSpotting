@@ -30,6 +30,10 @@ type SpotTermination struct {
 	SleepMultiplier time.Duration
 }
 
+// newSpotTerminationFunc is a package-level variable so that tests can
+// substitute a SpotTermination backed by fake AWS clients.
+var newSpotTerminationFunc = newSpotTermination
+
 func newSpotTermination(region string) SpotTermination {
 
 	log.Println("Connection to region ", region)

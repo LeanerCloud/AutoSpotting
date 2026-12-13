@@ -49,6 +49,16 @@ func (a *AutoSpotting) Init(cfg *Config) {
 	as = a
 }
 
+// SetMainEC2Conn replaces the EC2 client used to list regions and returns
+// the previous client. It allows tests in other packages, which cannot
+// access the unexported mainEC2Conn field, to stub DescribeRegions so that
+// handlers never call real AWS through the client created during Init.
+func (a *AutoSpotting) SetMainEC2Conn(conn ec2iface.EC2API) ec2iface.EC2API {
+	orig := a.mainEC2Conn
+	a.mainEC2Conn = conn
+	return orig
+}
+
 // RunningFromLambda quite obviously returns true when running from Lambda.
 func RunningFromLambda() bool {
 	if os.Getenv("AWS_LAMBDA_FUNCTION_NAME") != "" {
@@ -262,7 +272,7 @@ func (a *AutoSpotting) processEventInstance(eventType string, region string, ins
 			return nil
 		}
 		// If the event is for an Instance Spot Interruption/Rebalance
-		spotTermination := newSpotTermination(region)
+		spotTermination := newSpotTerminationFunc(region)
 
 		if spotTermination.IsInAutoSpottingASG(instanceID, a.config.TagFilteringMode, a.config.FilterByTags) {
 			err := spotTermination.executeAction(instanceID, a.config.TerminationNotificationAction, eventType)
@@ -360,7 +370,7 @@ func (a *AutoSpotting) handleLifecycleHookEvent(event events.CloudWatchEvent) er
 	if !r.enabled() {
 		return fmt.Errorf("region %s is not enabled", r.name)
 	}
-	r.services.connect(regionName, r.conf.MainRegion)
+	connectServices(&r.services, regionName, r.conf.MainRegion)
 	r.setupAsgFilters()
 	r.scanForEnabledAutoScalingGroups()
 
@@ -414,7 +424,7 @@ func (a *AutoSpotting) handleNewInstanceLaunch(regionName string, instanceID str
 		return fmt.Errorf("region %s is not enabled", regionName)
 	}
 
-	r.services.connect(regionName, a.config.MainRegion)
+	connectServices(&r.services, regionName, a.config.MainRegion)
 	r.setupAsgFilters()
 	r.scanForEnabledAutoScalingGroups()
 

@@ -14,7 +14,10 @@ import (
 // SSMParameterName stores the name of the SSM parameter that stores the success status of the latest metering call
 const SSMParameterName = "autospotting-metering"
 
-func meterMarketplaceUsage(savings float64) error {
+// meterMarketplaceUsage submits marketplace metering data. It is a
+// package-level variable so that tests can stub it out instead of making
+// real AWS Marketplace and SSM calls.
+var meterMarketplaceUsage = func(savings float64) error {
 
 	// Metering is supposed to be done from Fargate, but we check it here and return an error in case it failed before
 	if RunningFromLambda() {
