@@ -303,10 +303,14 @@ func (a *AutoSpotting) processEvent(event *json.RawMessage) error {
 		instanceID != nil {
 		// Handle Instance Events
 		log.SetPrefix(fmt.Sprintf("%s:%s ", eventType, *instanceID))
-		a.processEventInstance(eventType, cloudwatchEvent.Region, instanceID, instanceState)
+		if err := a.processEventInstance(eventType, cloudwatchEvent.Region, instanceID, instanceState); err != nil {
+			return err
+		}
 	} else if eventType == AWSAPICallCloudTrailCode {
 		// CloudTrail
-		a.handleLifecycleHookEvent(*cloudwatchEvent)
+		if err := a.handleLifecycleHookEvent(*cloudwatchEvent); err != nil {
+			return err
+		}
 	} else if eventType == ScheduledEventCode {
 		// Cron Scheduling
 		a.ProcessCronEvent()
@@ -317,17 +321,18 @@ func (a *AutoSpotting) processEvent(event *json.RawMessage) error {
 
 // EventHandler implements the event handling logic and is the main entrypoint of
 // AutoSpotting
-func (a *AutoSpotting) EventHandler(event *json.RawMessage) {
+func (a *AutoSpotting) EventHandler(event *json.RawMessage) error {
 
 	if event == nil {
 		log.Println("Missing event data, running as if triggered from a cron event...")
 		// Event is Autospotting Cron Scheduling
 		a.ProcessCronEvent()
-		return
+		return nil
 	}
 
-	a.processEvent(event)
+	err := a.processEvent(event)
 	log.SetPrefix("")
+	return err
 }
 
 func isValidLifecycleHookEvent(ctEvent CloudTrailEvent) bool {
