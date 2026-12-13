@@ -6,12 +6,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/ioutil"
 	"log"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/aws/aws-sdk-go/service/ec2"
+	"github.com/aws/aws-sdk-go/service/ec2/ec2iface"
 )
 
 // saveMainGlobals restores the package-level state mutated by main() based
@@ -49,6 +53,10 @@ func mainTestSetEnv(t *testing.T, key, value string, unset bool) {
 // disableAWS prevents the AWS SDK credential chain from finding real
 // credentials or the instance metadata service, so calls made by the code
 // under test fail fast with a no-credentials error instead of reaching AWS.
+// It only isolates clients created during a test: the client created by
+// init() has already captured any container/web-identity credentials from
+// the environment, so nil-event tests must also stub it (see
+// stubMainEC2Conn).
 func disableAWS(t *testing.T) {
 	t.Helper()
 	mainTestSetEnv(t, "AWS_EC2_METADATA_DISABLED", "true", false)
@@ -57,9 +65,33 @@ func disableAWS(t *testing.T) {
 	for _, key := range []string{
 		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
 		"AWS_PROFILE", "AWS_DEFAULT_PROFILE",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+		"AWS_WEB_IDENTITY_TOKEN_FILE",
 	} {
 		mainTestSetEnv(t, key, "", true)
 	}
+}
+
+// regionsErrorEC2 stubs the EC2 client so that DescribeRegions, the first
+// AWS call on the nil-event (cron) path, fails without reaching AWS.
+type regionsErrorEC2 struct {
+	ec2iface.EC2API
+}
+
+func (regionsErrorEC2) DescribeRegions(*ec2.DescribeRegionsInput) (*ec2.DescribeRegionsOutput, error) {
+	return nil, errors.New("DescribeRegions stubbed by test")
+}
+
+// stubMainEC2Conn replaces the init-time EC2 client on as with a stub whose
+// DescribeRegions returns an error, restoring the original client afterwards.
+// disableAWS cannot stop the init-time client from using credentials captured
+// when it was created (e.g. container credentials or a web identity token in
+// an ECS/EKS test runner), so nil-event tests must not send requests through it.
+func stubMainEC2Conn(t *testing.T) {
+	t.Helper()
+	orig := as.SetMainEC2Conn(regionsErrorEC2{})
+	t.Cleanup(func() { as.SetMainEC2Conn(orig) })
 }
 
 func TestInitDefaults(t *testing.T) {
@@ -85,6 +117,7 @@ func TestHandlerInvalidEvent(t *testing.T) {
 func TestEventHandlerNilEvent(t *testing.T) {
 	saveMainGlobals(t)
 	disableAWS(t)
+	stubMainEC2Conn(t)
 	eventHandler(nil)
 }
 
@@ -140,6 +173,7 @@ func TestMainEventFileBranch(t *testing.T) {
 func TestMainNoEventBranch(t *testing.T) {
 	saveMainGlobals(t)
 	disableAWS(t)
+	stubMainEC2Conn(t)
 	mainTestSetEnv(t, "AWS_LAMBDA_FUNCTION_NAME", "", true)
 	conf.EventFile = ""
 

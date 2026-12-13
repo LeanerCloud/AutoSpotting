@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/ioutil"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -213,7 +214,15 @@ func TestRunningFromLambda(t *testing.T) {
 
 func TestSetupLoggingDebugEnv(t *testing.T) {
 	origDebug := debug
-	t.Cleanup(func() { debug = origDebug })
+	// setupLogging also changes the standard logger's output and flags, so
+	// save and restore both alongside debug.
+	origLogWriter := log.Writer()
+	origLogFlags := log.Flags()
+	t.Cleanup(func() {
+		debug = origDebug
+		log.SetOutput(origLogWriter)
+		log.SetFlags(origLogFlags)
+	})
 
 	var buf bytes.Buffer
 	cfg := &Config{LogFile: &buf, LogFlag: 0}
