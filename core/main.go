@@ -255,7 +255,9 @@ func (a *AutoSpotting) processEventInstance(eventType string, region string, ins
 		if len(a.config.sqsReceiptHandle) != 0 {
 			log.SetPrefix(fmt.Sprintf("SQS:%s ", *instanceID))
 		}
-		a.handleNewInstanceLaunch(region, *instanceID, *instanceState)
+		if err := a.handleNewInstanceLaunch(region, *instanceID, *instanceState); err != nil {
+			return err
+		}
 	} else if eventType == SpotInstanceInterruptionWarningCode || eventType == InstanceRebalanceRecommendationCode {
 		if eventType == InstanceRebalanceRecommendationCode && a.config.DisableInstanceRebalanceRecommendation {
 			log.Println("Handling of instance rebalance recommendation events is disabled, exiting...")
