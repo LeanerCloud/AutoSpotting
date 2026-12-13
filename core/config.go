@@ -115,6 +115,13 @@ type Config struct {
 	// SQS MessageID
 	sqsReceiptHandle string
 
+	// invocationDeadline is the deadline of the current Lambda invocation,
+	// recorded by the Lambda handler (see SetInvocationDeadline). It is used
+	// to avoid starting waits that would only finish after the invocation
+	// has already been killed. It is zero when the deadline is unknown, e.g.
+	// when running outside Lambda.
+	invocationDeadline time.Time
+
 	// DisableEventBasedInstanceReplacement forces execution in cron mode only
 	DisableEventBasedInstanceReplacement bool
 
@@ -123,6 +130,23 @@ type Config struct {
 
 	// BillingOnly - only billing related actions will be taken, no instance replacement will be performed.
 	BillingOnly bool
+}
+
+// SetInvocationDeadline records the deadline of the current Lambda
+// invocation. The Lambda entrypoint calls it with the deadline from the
+// invocation context so that long waits (such as instance_attach_delay) can
+// be skipped-and-retried instead of running past the Lambda timeout.
+func (c *Config) SetInvocationDeadline(deadline time.Time) {
+	c.invocationDeadline = deadline
+}
+
+// invocationDeadlineRemaining returns the time left until the current
+// invocation deadline, and whether a deadline is known at all.
+func (c *Config) invocationDeadlineRemaining() (time.Duration, bool) {
+	if c == nil || c.invocationDeadline.IsZero() {
+		return 0, false
+	}
+	return time.Until(c.invocationDeadline), true
 }
 
 // ParseConfig loads configuration from command line flags, environments variables, and config files.
@@ -283,7 +307,9 @@ func ParseConfig(conf *Config) {
 			"\tthe instance has to pass load balancer health checks. The default of 0 attaches the instance\n"+
 			"\timmediately. This is a global value that can be overridden on a per-group basis using the\n"+
 			"\ttag "+InstanceAttachDelayTag+". Keep the value well below the Lambda function timeout (900 seconds\n"+
-			"\tby default), especially when combined with other waits.\n"+
+			"\tby default), especially when combined with other waits. When running in Lambda, a delay that\n"+
+			"\twould not leave enough invocation time for the remaining attach/terminate work is deferred\n"+
+			"\tbefore any AutoScaling group state is changed, and retried on a later invocation.\n"+
 			"\tExample: ./AutoSpotting --instance_attach_delay 300\n")
 
 	flagSet.StringVar(&conf.PrioritizedInstanceTypesBias, "prioritized_instance_types_bias", "lower_cost",

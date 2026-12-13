@@ -72,5 +72,11 @@ func init() {
 
 // Handler implements the AWS Lambda handler interface
 func Handler(ctx context.Context, rawEvent json.RawMessage) {
+	// Record the invocation deadline so long waits (such as
+	// instance_attach_delay) can be deferred and retried instead of
+	// running past the Lambda timeout and leaving ASG state half-changed.
+	if deadline, ok := ctx.Deadline(); ok {
+		conf.SetInvocationDeadline(deadline)
+	}
 	eventHandler(&rawEvent)
 }

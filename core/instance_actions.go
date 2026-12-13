@@ -90,6 +90,20 @@ func (i *instance) swapWithGroupMember(asg *autoScalingGroup) (*instance, error)
 		return nil, err
 	}
 
+	// Protect the invocation budget before changing any ASG state: if the
+	// configured attach delay does not leave enough time for the remaining
+	// work, abort here - before suspending processes or raising MaxSize -
+	// and leave the spot instance unattached so the replacement can be
+	// retried on a later invocation. The deferred MaxSize restore below
+	// cannot protect against a Lambda timeout, so the sleep in
+	// attachSpotInstance must never be entered without this check (it is
+	// re-checked there immediately before sleeping as well).
+	if err := asg.checkInstanceAttachDelayBudget(); err != nil {
+		log.Printf("Deferring replacement of %s with spot instance %s: %s",
+			*odInstance.InstanceId, *i.InstanceId, err.Error())
+		return nil, err
+	}
+
 	asg.suspendProcesses()
 
 	desiredCapacity, maxSize := *asg.DesiredCapacity, *asg.MaxSize
@@ -107,6 +121,17 @@ func (i *instance) swapWithGroupMember(asg *autoScalingGroup) (*instance, error)
 	err = asg.attachSpotInstance(*i.InstanceId, true)
 
 	if err != nil {
+		if errors.Is(err, errInsufficientInvocationBudget) {
+			// The budget check in attachSpotInstance fired after the
+			// pre-check above passed (e.g. the waiter consumed the
+			// remaining margin). Leave the spot instance running and
+			// unattached for a later retry instead of terminating it;
+			// the deferred MaxSize restore still runs on return.
+			log.Printf("Spot instance %s couldn't be attached to the group %s yet, leaving it unattached for a later retry: %s",
+				*i.InstanceId, asg.name, err.Error())
+			asg.resumeProcesses()
+			return nil, err
+		}
 		log.Printf("Spot instance %s couldn't be attached to the group %s, terminating it...",
 			*i.InstanceId, asg.name)
 		i.terminate()

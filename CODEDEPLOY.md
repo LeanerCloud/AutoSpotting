@@ -72,5 +72,11 @@ Notes:
   new instance.
 - Keep the value well below the Lambda function timeout (900 seconds by
   default), especially when combined with other waits in the same run.
+  When running in Lambda, AutoSpotting checks the remaining invocation time
+  before changing any AutoScaling group state: if the delay plus the time
+  needed for the remaining attach/terminate work would not fit into the
+  current invocation, the replacement is deferred (the spot instance is
+  left unattached and the triggering SQS message is redelivered) and
+  retried on a later invocation instead of being killed mid-replacement.
 - A non-zero AutoScaling group health check grace period is still
   recommended as a safety net, and should be at least as long as the delay.
