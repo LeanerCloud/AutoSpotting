@@ -91,7 +91,7 @@ func (r *region) enabled() bool {
 func (r *region) processRegion() {
 
 	log.Println("Creating connections to the required AWS services in", r.name)
-	r.services.connect(r.name, r.conf.MainRegion)
+	connectServices(&r.services, r.name, r.conf.MainRegion)
 	// only process the regions where we have AutoScaling groups set to be handled
 
 	// setup the filters for asg matching
@@ -556,7 +556,7 @@ func (r *region) sqsDeleteMessage(instanceID *string, instanceLifecycle string) 
 
 func (r *region) calculateSavings() float64 {
 	savings := 0.0
-	r.services.connect(r.name, r.conf.MainRegion)
+	connectServices(&r.services, r.name, r.conf.MainRegion)
 
 	log.Println("Scanning full instance information in", r.name)
 	r.determineInstanceTypeInformation(r.conf)

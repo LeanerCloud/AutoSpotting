@@ -39,6 +39,13 @@ func (c *connections) setSession(region string) {
 		session.NewSession(&aws.Config{Region: aws.String(region)}))
 }
 
+// connectServices creates the AWS service clients for a region. It is a
+// package-level variable so that tests can substitute fake clients instead
+// of real AWS connections.
+var connectServices = func(c *connections, region, mainRegion string) {
+	c.connect(region, mainRegion)
+}
+
 func (c *connections) connect(region, mainRegion string) {
 
 	debug.Println("Creating service connections in", region)
@@ -47,21 +54,28 @@ func (c *connections) connect(region, mainRegion string) {
 		c.setSession(region)
 	}
 
-	asConn := make(chan *autoscaling.AutoScaling)
-	ec2Conn := make(chan *ec2.EC2)
-	cloudformationConn := make(chan *cloudformation.CloudFormation)
-	lambdaConn := make(chan *lambda.Lambda)
-	sqsConn := make(chan *sqs.SQS)
-	codedeployConn := make(chan *codedeploy.CodeDeploy)
-
-	go func() { asConn <- autoscaling.New(c.session) }()
-	go func() { ec2Conn <- ec2.New(c.session) }()
-	go func() { lambdaConn <- lambda.New(c.session) }()
-	go func() { cloudformationConn <- cloudformation.New(c.session) }()
-	go func() { codedeployConn <- codedeploy.New(c.session) }()
-	go func() { sqsConn <- sqs.New(c.session, aws.NewConfig().WithRegion(mainRegion)) }()
-
-	c.autoScaling, c.ec2, c.cloudFormation, c.lambda, c.sqs, c.codedeploy, c.region = <-asConn, <-ec2Conn, <-cloudformationConn, <-lambdaConn, <-sqsConn, <-codedeployConn, region
+	// Only create clients that are not already configured. Reusing an
+	// existing client is a no-op in production (the session is unchanged)
+	// and allows tests to inject fake clients.
+	if c.autoScaling == nil {
+		c.autoScaling = autoscaling.New(c.session)
+	}
+	if c.ec2 == nil {
+		c.ec2 = ec2.New(c.session)
+	}
+	if c.cloudFormation == nil {
+		c.cloudFormation = cloudformation.New(c.session)
+	}
+	if c.lambda == nil {
+		c.lambda = lambda.New(c.session)
+	}
+	if c.sqs == nil {
+		c.sqs = sqs.New(c.session, aws.NewConfig().WithRegion(mainRegion))
+	}
+	if c.codedeploy == nil {
+		c.codedeploy = codedeploy.New(c.session)
+	}
+	c.region = region
 
 	debug.Println("Created service connections in", region)
 }

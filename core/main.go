@@ -262,7 +262,7 @@ func (a *AutoSpotting) processEventInstance(eventType string, region string, ins
 			return nil
 		}
 		// If the event is for an Instance Spot Interruption/Rebalance
-		spotTermination := newSpotTermination(region)
+		spotTermination := newSpotTerminationFunc(region)
 
 		if spotTermination.IsInAutoSpottingASG(instanceID, a.config.TagFilteringMode, a.config.FilterByTags) {
 			err := spotTermination.executeAction(instanceID, a.config.TerminationNotificationAction, eventType)
@@ -360,7 +360,7 @@ func (a *AutoSpotting) handleLifecycleHookEvent(event events.CloudWatchEvent) er
 	if !r.enabled() {
 		return fmt.Errorf("region %s is not enabled", r.name)
 	}
-	r.services.connect(regionName, r.conf.MainRegion)
+	connectServices(&r.services, regionName, r.conf.MainRegion)
 	r.setupAsgFilters()
 	r.scanForEnabledAutoScalingGroups()
 
@@ -414,7 +414,7 @@ func (a *AutoSpotting) handleNewInstanceLaunch(regionName string, instanceID str
 		return fmt.Errorf("region %s is not enabled", regionName)
 	}
 
-	r.services.connect(regionName, a.config.MainRegion)
+	connectServices(&r.services, regionName, a.config.MainRegion)
 	r.setupAsgFilters()
 	r.scanForEnabledAutoScalingGroups()
 

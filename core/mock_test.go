@@ -168,6 +168,12 @@ type mockASG struct {
 	// CreateOrUpdateTags
 	couto   *autoscaling.CreateOrUpdateTagsOutput
 	couterr error
+
+	// SuspendProcesses / ResumeProcesses
+	spo   *autoscaling.SuspendProcessesOutput
+	sperr error
+	rpo   *autoscaling.ResumeProcessesOutput
+	rperr error
 }
 
 func (m mockASG) DetachInstances(*autoscaling.DetachInstancesInput) (*autoscaling.DetachInstancesOutput, error) {
@@ -214,6 +220,14 @@ func (m mockASG) DescribeLifecycleHooks(*autoscaling.DescribeLifecycleHooksInput
 
 func (m mockASG) CreateOrUpdateTags(*autoscaling.CreateOrUpdateTagsInput) (*autoscaling.CreateOrUpdateTagsOutput, error) {
 	return m.couto, m.couterr
+}
+
+func (m mockASG) SuspendProcesses(*autoscaling.ScalingProcessQuery) (*autoscaling.SuspendProcessesOutput, error) {
+	return m.spo, m.sperr
+}
+
+func (m mockASG) ResumeProcesses(*autoscaling.ScalingProcessQuery) (*autoscaling.ResumeProcessesOutput, error) {
+	return m.rpo, m.rperr
 }
 
 // All fields are composed of the abbreviation of their method
